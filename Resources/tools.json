@@ -1,0 +1,41 @@
+[
+  {
+    "id": "twig",
+    "name": "Twig",
+    "tagline": "原生 macOS Git 客户端",
+    "summary": "多个仓库同窗分标签管理，提交图追踪分支走向，内置逐块选择的冲突合并工具。",
+    "category": "开发",
+    "repository": "Conlin-Git/twig",
+    "bundleIdentifier": "com.conlin.Twig",
+    "appName": "Twig",
+    "assetPrefix": "Twig",
+    "minimumSystem": "14.0",
+    "icon": "twig"
+  },
+  {
+    "id": "markpeak",
+    "name": "MarkPeak",
+    "tagline": "Markdown 阅读与编辑器",
+    "summary": "打开即排版渲染，代码高亮、分栏同步预览，带格式复制到公众号与 Notion，导出 PDF / HTML。",
+    "category": "写作",
+    "repository": "Conlin-Git/MarkPeak",
+    "bundleIdentifier": "com.conlin.MarkPeak",
+    "appName": "MarkPeak",
+    "assetPrefix": "MarkPeak",
+    "minimumSystem": "14.0",
+    "icon": "markpeak"
+  },
+  {
+    "id": "snipgo",
+    "name": "SnipGo",
+    "tagline": "菜单栏截图与录屏",
+    "summary": "截图、多屏、取色、标注、马赛克，离线识字与翻译，滚动长图、钉图和录视频。",
+    "category": "效率",
+    "repository": "Conlin-Git/SnipGo",
+    "bundleIdentifier": "local.snipgo.app",
+    "appName": "SnipGo",
+    "assetPrefix": "SnipGo",
+    "minimumSystem": "15.0",
+    "icon": "snipgo"
+  }
+]
