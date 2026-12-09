@@ -6,5 +6,6 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .executableTarget(name: "Atrium", path: "Sources/Atrium"),
+        .testTarget(name: "AtriumTests", dependencies: ["Atrium"]),
     ]
 )

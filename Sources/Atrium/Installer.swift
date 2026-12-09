@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 
 /// 下载并安装（或覆盖更新）一款工具。
 /// 流程：从 Release 的 browser_download_url 下载 → 解压 zip / 挂载 dmg → 校验包标识与签名
@@ -8,6 +9,8 @@ enum Installer {
     static func install(_ tool: Tool, asset: Release.Asset, destination: URL? = nil,
                         progress: @escaping @MainActor (Double) -> Void,
                         stage: @escaping @MainActor (String) -> Void) async throws -> URL {
+        let destination = destination ?? destinationURL(for: tool)
+        _ = try hasInstalledApp(at: destination, bundleIdentifier: tool.bundleIdentifier)
         let work = FileManager.default.temporaryDirectory
             .appendingPathComponent("Atrium-\(tool.id)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
@@ -19,7 +22,6 @@ enum Installer {
         await stage("正在校验…")
         let staged = try await Task.detached { try extractApp(from: archive, in: work, tool: tool) }.value
 
-        let destination = destination ?? destinationURL(for: tool)
         // 只有替换的正是正在运行的那一份时，才需要先退出它
         let running = await MainActor.run {
             tool.runningApplications.filter { $0.bundleURL?.standardizedFileURL == destination.standardizedFileURL }
@@ -30,7 +32,11 @@ enum Installer {
         }
 
         await stage("正在安装…")
-        try await Task.detached { try place(staged, at: destination) }.value
+        try await Task.detached {
+            try place(staged, at: destination, bundleIdentifier: tool.bundleIdentifier)
+            try? run("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
+                     ["-f", destination.path])
+        }.value
         if !running.isEmpty {
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.activates = false
@@ -93,28 +99,70 @@ enum Installer {
 
     // MARK: - 替换
 
-    private static func place(_ staged: URL, at destination: URL) throws {
+    static func place(_ staged: URL, at destination: URL, bundleIdentifier: String) throws {
         let fm = FileManager.default
-        if fm.fileExists(atPath: destination.path) {
-            // 先把旧版移到同目录的临时名，新版就位后再删除；失败时还原
-            let backup = destination.deletingLastPathComponent()
-                .appendingPathComponent(".\(destination.lastPathComponent).atrium-old")
-            try? fm.removeItem(at: backup)
-            try fm.moveItem(at: destination, to: backup)
+        let parent = destination.deletingLastPathComponent()
+        let staging = parent.appendingPathComponent(".atrium-install-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: staging) }
+        let incoming = staging.appendingPathComponent(destination.lastPathComponent)
+        try run("/usr/bin/ditto", [staged.path, incoming.path])
+        try? run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", incoming.path])
+
+        if try hasInstalledApp(at: destination, bundleIdentifier: bundleIdentifier) {
+            let backup = parent.appendingPathComponent(".\(destination.lastPathComponent).atrium-old-\(UUID().uuidString)")
+            try moveWithoutReplacing(destination, to: backup)
             do {
-                try run("/usr/bin/ditto", [staged.path, destination.path])
+                // 核对实际移入备份的包，防止检查后目标路径被换成其他项目。
+                guard (try? hasInstalledApp(at: backup, bundleIdentifier: bundleIdentifier)) == true else {
+                    throw destinationConflict(destination)
+                }
+                try installWithoutReplacing(incoming, at: destination)
             } catch {
-                try? fm.removeItem(at: destination)
-                try? fm.moveItem(at: backup, to: destination)
+                do {
+                    try moveWithoutReplacing(backup, to: destination)
+                } catch {
+                    throw AtriumError("无法恢复原应用。原件保留在 \(backup.path)，请检查目标位置后手动移回。")
+                }
                 throw error
             }
             try? fm.removeItem(at: backup)
         } else {
-            try run("/usr/bin/ditto", [staged.path, destination.path])
+            try installWithoutReplacing(incoming, at: destination)
         }
-        try? run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", destination.path])
-        try? run("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
-                 ["-f", destination.path])
+    }
+
+    private static func hasInstalledApp(at url: URL, bundleIdentifier: String) throws -> Bool {
+        var info = stat()
+        if lstat(url.path, &info) != 0 {
+            let code = errno
+            if code == ENOENT { return false }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: url.path])
+        }
+        guard info.st_mode & S_IFMT == S_IFDIR,
+              Tool.bundleInfo(at: url)?["CFBundleIdentifier"] as? String == bundleIdentifier else {
+            throw destinationConflict(url)
+        }
+        return true
+    }
+
+    private static func destinationConflict(_ url: URL) -> AtriumError {
+        AtriumError("\(url.path) 已有同名项目。请将该项目移到其他位置后重试。")
+    }
+
+    private static func installWithoutReplacing(_ source: URL, at destination: URL) throws {
+        do {
+            try moveWithoutReplacing(source, to: destination)
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST) {
+            throw destinationConflict(destination)
+        }
+    }
+
+    private static func moveWithoutReplacing(_ source: URL, to destination: URL) throws {
+        if renamex_np(source.path, destination.path, UInt32(RENAME_EXCL)) != 0 {
+            let code = errno
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: destination.path])
+        }
     }
 
     @MainActor
@@ -148,16 +196,35 @@ enum Installer {
 /// 带进度回调的下载。
 final class Downloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let destination: URL
-    private let progress: @MainActor (Double) -> Void
+    private let progress: AsyncStream<Int>.Continuation
+    // URLSession 的串行 delegate 队列负责所有进度写入，成功写入文件后才发送 100%。
+    private var lastPercent = 0
     private var continuation: CheckedContinuation<Void, Error>?
     private var movedError: Error?
 
-    private init(destination: URL, progress: @escaping @MainActor (Double) -> Void) {
+    private init(destination: URL, progress: AsyncStream<Int>.Continuation) {
         self.destination = destination
         self.progress = progress
     }
 
     static func download(_ url: URL, to destination: URL, progress: @escaping @MainActor (Double) -> Void) async throws {
+        let updates = AsyncStream.makeStream(of: Int.self, bufferingPolicy: .bufferingNewest(1))
+        let reporting = Task { @MainActor in
+            for await percent in updates.stream { progress(Double(percent) / 100) }
+        }
+        let result: Result<Void, Error>
+        do {
+            try await transfer(url, to: destination, progress: updates.continuation)
+            result = .success(())
+        } catch {
+            result = .failure(error)
+        }
+        updates.continuation.finish()
+        await reporting.value
+        try result.get()
+    }
+
+    private static func transfer(_ url: URL, to destination: URL, progress: AsyncStream<Int>.Continuation) async throws {
         let delegate = Downloader(destination: destination, progress: progress)
         let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
@@ -177,8 +244,10 @@ final class Downloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendabl
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         guard totalBytesExpectedToWrite > 0 else { return }
         let fraction = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
-        let progress = self.progress
-        Task { @MainActor in progress(fraction) }
+        let percent = Int(min(fraction * 100, 99))
+        guard percent > lastPercent else { return }
+        lastPercent = percent
+        progress.yield(percent)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
@@ -199,6 +268,7 @@ final class Downloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendabl
         if let error = error ?? movedError {
             continuation?.resume(throwing: error)
         } else {
+            progress.yield(100)
             continuation?.resume()
         }
         continuation = nil

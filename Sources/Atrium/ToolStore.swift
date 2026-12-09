@@ -30,8 +30,19 @@ final class ToolStore {
     /// 这次启动才出现在清单里的工具（随 Atrium 新版本加入），卡片上标「新」。
     let newToolIDs: Set<String>
 
-    init(tools: [Tool] = Catalog.load()) {
+    private let installedURL: (Tool) -> URL?
+    private let releases: @Sendable (String) async throws -> [Release]
+    @ObservationIgnored private var pendingRepositories: Set<String> = []
+    @ObservationIgnored private var refreshingRepositories: Set<String> = []
+    @ObservationIgnored private var dirtyRepositories: Set<String> = []
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var installRefreshTask: Task<Void, Never>?
+
+    init(tools: [Tool] = Catalog.load(), installedURL: @escaping (Tool) -> URL? = { $0.installedURL },
+         releases: @escaping @Sendable (String) async throws -> [Release] = { try await GitHub.releases(of: $0) }) {
         self.tools = tools
+        self.installedURL = installedURL
+        self.releases = releases
         let seenKey = "AtriumSeenToolIDs"
         let ids = tools.map(\.id)
         if let seen = UserDefaults.standard.stringArray(forKey: seenKey) {
@@ -49,46 +60,85 @@ final class ToolStore {
 
     func refreshLocal() {
         for tool in tools {
-            if let url = tool.installedURL {
-                installedURLs[tool.id] = url
-                installedVersions[tool.id] = Bundle(url: url)?
-                    .object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-            } else {
-                installedURLs[tool.id] = nil
-                installedVersions[tool.id] = nil
-            }
+            setInstalledURL(installedURL(tool), for: tool)
+        }
+    }
+
+    private func setInstalledURL(_ url: URL?, for tool: Tool) {
+        installedURLs[tool.id] = url
+        installedVersions[tool.id] = url.flatMap {
+            Tool.bundleInfo(at: $0)?["CFBundleShortVersionString"] as? String
         }
     }
 
     func refreshRemote() async {
-        guard !isRefreshing else { return }
-        isRefreshing = true
-        defer { isRefreshing = false }
-        await withTaskGroup(of: (String, Result<Remote, Error>).self) { group in
-            for tool in tools {
-                group.addTask {
-                    do {
-                        let releases = try await GitHub.releases(of: tool.repository)
-                        let latest = GitHub.latestStable(releases)
-                        let total = releases.flatMap(\.assets).reduce(0) { $0 + $1.downloadCount }
-                        return (tool.id, .success(Remote(latest: latest, installer: latest?.installer(prefix: tool.assetPrefix),
-                                                         totalDownloads: total)))
-                    } catch {
-                        return (tool.id, .failure(error))
+        let repositories = Set(tools.map(\.repository)).subtracting(refreshingRepositories)
+        dirtyRepositories.subtract(repositories)
+        await enqueueRemoteRefresh(repositories)?.value
+    }
+
+    // 批量安装的完成时间可能很接近，共用一个短窗口收集需要刷新的仓库。
+    func refreshAfterInstall(_ tool: Tool) {
+        dirtyRepositories.insert(tool.repository)
+        guard installRefreshTask == nil else { return }
+        installRefreshTask = Task {
+            try? await Task.sleep(for: .milliseconds(200))
+            let repositories = dirtyRepositories
+            dirtyRepositories.removeAll()
+            installRefreshTask = nil
+            enqueueRemoteRefresh(repositories)
+        }
+    }
+
+    @discardableResult
+    private func enqueueRemoteRefresh(_ repositories: Set<String>) -> Task<Void, Never>? {
+        pendingRepositories.formUnion(repositories)
+        if refreshTask == nil, !pendingRepositories.isEmpty {
+            isRefreshing = true
+            refreshTask = Task { await refreshPendingRepositories() }
+        }
+        return refreshTask
+    }
+
+    private func refreshPendingRepositories() async {
+        let toolsByRepository = Dictionary(grouping: tools, by: \.repository)
+        while !pendingRepositories.isEmpty {
+            refreshingRepositories = pendingRepositories
+            pendingRepositories.removeAll()
+            typealias Summary = (latest: Release?, downloads: Int)
+            await withTaskGroup(of: (String, Result<Summary, Error>).self) { group in
+                for repository in refreshingRepositories {
+                    group.addTask { [releases] in
+                        do {
+                            let versions = try await releases(repository)
+                            let downloads = versions.reduce(0) { total, release in
+                                release.assets.reduce(total) { $0 + $1.downloadCount }
+                            }
+                            return (repository, .success((GitHub.latestStable(versions), downloads)))
+                        } catch {
+                            return (repository, .failure(error))
+                        }
                     }
                 }
-            }
-            for await (id, result) in group {
-                switch result {
-                case .success(let remote):
-                    remotes[id] = remote
-                    remoteErrors[id] = nil
-                case .failure(let error):
-                    remoteErrors[id] = error.localizedDescription
+                for await (repository, result) in group {
+                    refreshingRepositories.remove(repository)
+                    for tool in toolsByRepository[repository] ?? [] {
+                        switch result {
+                        case .success(let summary):
+                            remotes[tool.id] = Remote(latest: summary.latest,
+                                                      installer: summary.latest?.installer(prefix: tool.assetPrefix),
+                                                      totalDownloads: summary.downloads)
+                            remoteErrors[tool.id] = nil
+                        case .failure(let error):
+                            remoteErrors[tool.id] = error.localizedDescription
+                        }
+                    }
                 }
             }
         }
         lastRefreshed = Date()
+        refreshTask = nil
+        isRefreshing = false
     }
 
     func phase(of tool: Tool) -> Phase { phases[tool.id] ?? .idle }
@@ -100,7 +150,16 @@ final class ToolStore {
         }
     }
 
-    var updatableTools: [Tool] { tools.filter { hasUpdate($0) } }
+    var updatableTools: [Tool] { tools.filter { hasUpdate($0) && canInstall($0) } }
+
+    func canInstall(_ tool: Tool) -> Bool {
+        installableAsset(for: tool) != nil
+    }
+
+    private func installableAsset(for tool: Tool) -> Release.Asset? {
+        guard tool.isSupported, !isBusy(tool) else { return nil }
+        return remotes[tool.id]?.installer
+    }
 
     func hasUpdate(_ tool: Tool) -> Bool {
         guard let installed = installedVersions[tool.id].flatMap(AppVersion.init),
@@ -111,7 +170,7 @@ final class ToolStore {
     // MARK: - 操作
 
     func install(_ tool: Tool) {
-        guard !isBusy(tool), let asset = remotes[tool.id]?.installer else { return }
+        guard let asset = installableAsset(for: tool) else { return }
         let updating = installedURLs[tool.id] != nil
         if updating, !tool.runningApplications.isEmpty {
             let alert = NSAlert()
@@ -131,10 +190,8 @@ final class ToolStore {
                     self.phases[tool.id] = .working(message)
                 }
                 phases[tool.id] = .idle
-                refreshLocal()
-                if installedURLs[tool.id] == nil { installedURLs[tool.id] = url }
-                // 装完刷新一次，界面上的下载次数会把这次下载算进去
-                await refreshRemote()
+                setInstalledURL(url, for: tool)
+                refreshAfterInstall(tool)
             } catch {
                 phases[tool.id] = .failed(error.localizedDescription)
             }

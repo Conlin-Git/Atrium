@@ -8,26 +8,57 @@ enum GitHub {
         return "Atrium/\(version)"
     }
 
-    /// 读取仓库的全部 Release（最多 100 个，足够统计下载次数）。
-    static func releases(of repository: String) async throws -> [Release] {
-        guard let url = URL(string: "https://api.github.com/repos/\(repository)/releases?per_page=100") else {
+    /// 跟随 GitHub 的分页链接，统计仓库的全部 Release。
+    static func releases(of repository: String, session: URLSession = .shared,
+                         api: URL = URL(string: "https://api.github.com")!) async throws -> [Release] {
+        guard let firstPage = URL(string: "/repos/\(repository)/releases?per_page=100", relativeTo: api)?.absoluteURL else {
             throw AtriumError("仓库地址无效：\(repository)")
-        }
-        var request = URLRequest(url: url, timeoutInterval: 20)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        switch status {
-        case 200: break
-        case 404: throw AtriumError("找不到仓库 \(repository)。")
-        case 403, 429: throw AtriumError("GitHub 请求过于频繁，请稍后再试。")
-        default: throw AtriumError("GitHub 返回 HTTP \(status)。")
         }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode([Release].self, from: data)
+        var releases: [Release] = []
+        var visited: Set<URL> = []
+        var next: URL? = firstPage
+
+        while let url = next {
+            guard visited.insert(url).inserted else { throw AtriumError("GitHub 返回了重复的分页地址。") }
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            let (data, response) = try await session.data(for: request)
+            if let response = response as? HTTPURLResponse, response.statusCode == 200 {
+                releases += try decoder.decode([Release].self, from: data)
+                next = try nextPage(response)
+            } else {
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                switch status {
+                case 404: throw AtriumError("找不到仓库 \(repository)。")
+                case 403, 429: throw AtriumError("GitHub 请求过于频繁，请稍后再试。")
+                default: throw AtriumError("GitHub 返回 HTTP \(status)。")
+                }
+            }
+        }
+        return releases
+    }
+
+    private static func nextPage(_ response: HTTPURLResponse) throws -> URL? {
+        guard let current = response.url, let link = response.value(forHTTPHeaderField: "Link") else { return nil }
+        for entry in link.split(separator: ",") {
+            let parts = entry.split(separator: ">", maxSplits: 1)
+            guard parts.count == 2, parts[1].split(separator: ";").contains(where: {
+                let parameter = $0.trimmingCharacters(in: .whitespaces)
+                return parameter == #"rel="next""# || parameter == "rel=next"
+            }) else { continue }
+            let address = parts[0].trimmingCharacters(in: .whitespaces)
+            guard address.hasPrefix("<"),
+                  let next = URL(string: String(address.dropFirst()), relativeTo: current)?.absoluteURL,
+                  next.scheme == current.scheme, next.host == current.host, next.port == current.port else {
+                throw AtriumError("GitHub 返回了无效的分页地址。")
+            }
+            return next
+        }
+        return nil
     }
 
     /// 最新的正式版本（排除草稿和预发布，按版本号取最大）。

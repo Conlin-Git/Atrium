@@ -42,8 +42,15 @@ struct Tool: Decodable, Identifiable, Hashable, Sendable {
             let path = url.path
             guard fm.fileExists(atPath: path), !path.contains("/.Trash/"), !path.contains(".noindex/"),
                   !path.contains("/.build/"), !path.hasPrefix("/Volumes/") else { return false }
-            return Bundle(url: url)?.bundleIdentifier == bundleIdentifier
+            return Self.bundleInfo(at: url)?["CFBundleIdentifier"] as? String == bundleIdentifier
         }
+    }
+
+    /// 同一路径下的应用更新后，直接读取磁盘上的 Info.plist，避免拿到 Bundle 缓存的旧版本。
+    static func bundleInfo(at url: URL) -> [String: Any]? {
+        let info = url.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: info) else { return nil }
+        return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
     }
 
     var bundledIcon: NSImage? {

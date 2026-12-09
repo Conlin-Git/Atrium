@@ -220,7 +220,7 @@ private struct ToolCard: View {
     private var footer: some View {
         switch store.phase(of: tool) {
         case .downloading(let fraction):
-            progressRow(label: "正在下载 \(Int(fraction * 100))%", value: fraction)
+            progressRow(label: "正在下载 \(Int((fraction * 100).rounded()))%", value: fraction)
         case .working(let message):
             progressRow(label: message, value: nil)
         case .failed(let message):
@@ -235,6 +235,7 @@ private struct ToolCard: View {
                     .controlSize(.small)
                 Button("重试") { store.install(tool) }
                     .controlSize(.small)
+                    .disabled(!store.canInstall(tool))
             }
         case .idle:
             HStack(alignment: .center, spacing: 10) {
@@ -302,7 +303,7 @@ private struct ToolCard: View {
 
     @ViewBuilder
     private var primaryButton: some View {
-        let canDownload = remote?.installer != nil && tool.isSupported
+        let canDownload = store.canInstall(tool)
         if store.hasUpdate(tool) {
             Button("更新") { store.install(tool) }
                 .buttonStyle(.borderedProminent)
@@ -325,7 +326,7 @@ private struct ToolCard: View {
         if isInstalled {
             Button("打开 \(tool.name)") { store.open(tool) }
             Button("在访达中显示") { store.reveal(tool) }
-            if !store.hasUpdate(tool), remote?.installer != nil {
+            if !store.hasUpdate(tool), store.canInstall(tool) {
                 Button("重新安装") { store.install(tool) }
             }
             Divider()
