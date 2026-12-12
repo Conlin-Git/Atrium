@@ -88,9 +88,29 @@ struct Release: Decodable, Sendable {
 
     var version: AppVersion? { AppVersion(tagName) }
 
+    func installer(for tool: Tool) -> Asset? {
+        guard let source = Installer.SparkleSource(rawValue: tool.bundleIdentifier) else {
+            return installer(prefix: tool.assetPrefix)
+        }
+        guard let version, tagName == "v\(version)",
+              let zip = assets.first(where: { $0.name == "\(tool.assetPrefix)-\(version).zip" }),
+              let feed = try? source.appcastURL(for: tool, asset: zip),
+              assets.contains(where: { $0.name == "appcast.xml" && $0.browserDownloadUrl == feed }) else {
+            return nil
+        }
+        return zip
+    }
+
     /// 应用安装包：名称以 prefix 开头的 .zip 优先，其次 .dmg。
     func installer(prefix: String) -> Asset? {
-        let candidates = assets.filter { $0.name.lowercased().hasPrefix(prefix.lowercased()) }
+        let candidates = assets.filter {
+            let name = $0.name.lowercased()
+            return name.hasPrefix(prefix.lowercased()) && !name.hasPrefix(prefix.lowercased() + "-updates-")
+                && !name.contains(".dsym.") && !name.hasSuffix("-symbols.zip")
+        }
+        if let version, let exact = candidates.first(where: { $0.name == "\(prefix)-\(version).zip" }) {
+            return exact
+        }
         return candidates.first { $0.name.lowercased().hasSuffix(".zip") }
             ?? candidates.first { $0.name.lowercased().hasSuffix(".dmg") }
     }

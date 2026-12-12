@@ -126,7 +126,7 @@ final class ToolStore {
                         switch result {
                         case .success(let summary):
                             remotes[tool.id] = Remote(latest: summary.latest,
-                                                      installer: summary.latest?.installer(prefix: tool.assetPrefix),
+                                                      installer: summary.latest?.installer(for: tool),
                                                       totalDownloads: summary.downloads)
                             remoteErrors[tool.id] = nil
                         case .failure(let error):

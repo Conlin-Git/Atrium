@@ -13,6 +13,8 @@ Atrium（中庭）是一个 macOS 工具集应用：在一个窗口里浏览、�
 | Twig | 原生 macOS Git 客户端 | [Conlin-Git/twig](https://github.com/Conlin-Git/twig) |
 | MarkPeak | Markdown 阅读与编辑器 | [Conlin-Git/MarkPeak](https://github.com/Conlin-Git/MarkPeak) |
 | SnipGo | 菜单栏截图与录屏 | [Conlin-Git/SnipGo](https://github.com/Conlin-Git/SnipGo) |
+| BarFold | 菜单栏图标分组、收纳和聚合浮条 | [Conlin-Git/BarFold](https://github.com/Conlin-Git/BarFold) |
+| Misaka | 互动桌宠、动作收藏和待办提醒 | [Conlin-Git/Misaka](https://github.com/Conlin-Git/Misaka) |
 
 ## 功能
 
@@ -23,7 +25,7 @@ Atrium（中庭）是一个 macOS 工具集应用：在一个窗口里浏览、�
 - **检查更新**：启动时每天自动检查一次 Atrium 自己的新版本，也可在「Atrium › 检查更新…」或窗口底部手动检查；下载 `Atrium-<版本>.zip`，校验后原位替换并重新打开。
 - **新工具**：工具清单随 Atrium 打包，用户更新 Atrium 后就能看到新收录的工具，卡片上会标「新」。
 
-需要 macOS 14 或更高版本（单个工具可能有更高要求，例如 SnipGo 需要 macOS 15，卡片会提示）。
+Atrium 需要 macOS 14 或更高版本。SnipGo 需要 macOS 15 或更高版本。Misaka 和 BarFold 需要 Apple 芯片，BarFold 的菜单栏管理限 macOS 26。卡片显示不兼容原因，全部更新会跳过这些工具。
 
 ## 新增工具
 
@@ -55,7 +57,9 @@ swift scripts/make-icon.swift Resources/AppIcon.icns  # 重新生成图标
 
 新版安装包使用固定品牌自签证书，没有经过 Apple 公证。第一次打开下载的 Atrium 时，如果系统提示无法验证开发者，请在「系统设置 › 隐私与安全性」中点「仍要打开」。由 Atrium 下载安装的工具不带隔离属性，可以直接打开。
 
-安装 SnipGo、MarkPeak、Twig 时，先校验 .sig 附件，再核对各自的固定证书。请先发布这三个工具的签名版，再发布 Atrium。
+安装 SnipGo、MarkPeak、Twig 时，先校验 .sig 附件，再核对各自的固定证书。
+
+BarFold 和 Misaka 从同一版本的 GitHub Release 读取 appcast.xml。Atrium 只选与标签相符的完整 ZIP，使用每款工具独立的公钥核验归档，再检查代码签名、应用标识、版本号和构建号。BarFold 同时验证清单签名。从 1.2.8 及之前的旧版 BarFold 首次升级时，经过旧证书验证后可以切换到专属证书，macOS 可能要求重新授权辅助功能和屏幕录制。
 
 ## 签名与发版
 

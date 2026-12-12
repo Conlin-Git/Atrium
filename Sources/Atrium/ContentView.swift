@@ -142,6 +142,8 @@ private struct ToolCard: View {
                     HStack(spacing: 8) {
                         Text(tool.name)
                             .font(.title3.weight(.semibold))
+                            .lineLimit(1)
+                            .layoutPriority(1)
                         Text(tool.category)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -156,7 +158,7 @@ private struct ToolCard: View {
                                 .background(Color.atriumGold, in: Capsule())
                                 .foregroundStyle(.white)
                         }
-                        if store.hasUpdate(tool) {
+                        if store.hasUpdate(tool) && tool.isSupported && !store.newToolIDs.contains(tool.id) {
                             Text("可更新")
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6)
@@ -291,20 +293,21 @@ private struct ToolCard: View {
     }
 
     private var metaLine: String {
+        if let reason = tool.compatibilityMessage { return reason }
         if store.remoteErrors[tool.id] != nil, remote == nil { return "无法获取发布信息" }
         guard let remote else { return "正在获取发布信息…" }
+        if remote.installer == nil { return "暂无可用安装包" }
         var parts = ["\(remote.totalDownloads.formatted()) 次下载"]
         if let size = remote.installer?.size {
             parts.append(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
         }
-        if !tool.isSupported { parts.append("需要 macOS \(tool.minimumSystem)") }
         return parts.joined(separator: " · ")
     }
 
     @ViewBuilder
     private var primaryButton: some View {
         let canDownload = store.canInstall(tool)
-        if store.hasUpdate(tool) {
+        if store.hasUpdate(tool) && canDownload {
             Button("更新") { store.install(tool) }
                 .buttonStyle(.borderedProminent)
                 .tint(.atriumGold)
@@ -317,7 +320,7 @@ private struct ToolCard: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.atriumGold)
                 .disabled(!canDownload)
-                .help(tool.isSupported ? "" : "需要 macOS \(tool.minimumSystem) 或更高版本")
+                .help(tool.compatibilityMessage ?? "")
         }
     }
 

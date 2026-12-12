@@ -37,5 +37,34 @@
     "assetPrefix": "SnipGo",
     "minimumSystem": "15.0",
     "icon": "snipgo"
+  },
+  {
+    "id": "barfold",
+    "name": "BarFold",
+    "tagline": "菜单栏图标管理",
+    "summary": "把图标分为常驻、收纳和始终隐藏三组。在原菜单栏展开，或从浮条点击图标、打开菜单。",
+    "category": "效率",
+    "repository": "Conlin-Git/BarFold",
+    "bundleIdentifier": "com.conlin.BarFold",
+    "appName": "BarFold",
+    "assetPrefix": "BarFold",
+    "minimumSystem": "26.0",
+    "maximumSystemMajor": 26,
+    "appleSiliconOnly": true,
+    "icon": "barfold"
+  },
+  {
+    "id": "misaka",
+    "name": "Misaka",
+    "tagline": "互动桌宠与待办提醒",
+    "summary": "在桌面上与角色互动，收藏动作、切换舞蹈，也可以用快捷指令控制桌宠，让它提醒你处理待办。",
+    "category": "桌面",
+    "repository": "Conlin-Git/Misaka",
+    "bundleIdentifier": "local.misaka.desktop-pet",
+    "appName": "Misaka",
+    "assetPrefix": "Misaka",
+    "minimumSystem": "13.0",
+    "appleSiliconOnly": true,
+    "icon": "misaka"
   }
 ]
