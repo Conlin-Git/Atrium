@@ -37,7 +37,7 @@ Atrium（中庭）是一个 macOS 工具集应用：在一个窗口里浏览、�
 # 2. 修改 Resources/Info.plist 的 CFBundleShortVersionString，提交并推送
 
 # 3. 发布新版本，用户「检查更新」后就能看到并安装新工具
-./scripts/release.sh
+./scripts/release.sh publish
 ```
 
 `add-tool.sh` 会读取 `.app` 的包标识、应用名、最低系统版本和图标，检查仓库最新 Release 有可用安装包，再写入 `Resources/tools.json`；同一个 id 再跑一次就是更新条目。也可以直接编辑 `tools.json`，字段含义见 `Sources/Atrium/Catalog.swift`。
@@ -48,9 +48,23 @@ Atrium（中庭）是一个 macOS 工具集应用：在一个窗口里浏览、�
 ./scripts/build.sh            # 生成 .build/app.noindex/Atrium.app
 ./scripts/build.sh --install  # 安装到 /Applications 并向系统注册
 swift scripts/make-icon.swift Resources/AppIcon.icns  # 重新生成图标
-./scripts/release.sh          # 发布 GitHub Release（版本号取 Info.plist，需先提交并推送）
+./scripts/release.sh package  # 本地打包并验签
 ```
 
 检查更新读取 Info.plist 的 `AtriumUpdateRepository`（默认 `Conlin-Git/Atrium`）。每次发布上传 `Atrium-<版本>.zip`（应用内更新用）和 `Atrium.dmg`（手动下载用，最新版链接固定为 `https://github.com/Conlin-Git/Atrium/releases/latest/download/Atrium.dmg`）。
 
-安装包使用 ad-hoc 签名，没有经过 Apple 公证。第一次打开下载的 Atrium 时，如果系统提示无法验证开发者，请在「系统设置 › 隐私与安全性」中点「仍要打开」。由 Atrium 下载安装的工具不带隔离属性，可以直接打开。
+新版安装包使用固定品牌自签证书，没有经过 Apple 公证。第一次打开下载的 Atrium 时，如果系统提示无法验证开发者，请在「系统设置 › 隐私与安全性」中点「仍要打开」。由 Atrium 下载安装的工具不带隔离属性，可以直接打开。
+
+安装 SnipGo、MarkPeak、Twig 时，先校验 .sig 附件，再核对各自的固定证书。请先发布这三个工具的签名版，再发布 Atrium。
+
+## 签名与发版
+
+构建正式应用需要本项目的品牌证书和私钥。签名指纹、仓库与产物路径见 [release.conf](scripts/release.conf)。证书缺失时构建停止。请保留 Bundle ID 和签名身份，避免影响已有系统授权。自签名无法替代 Apple 公证。
+
+请把 Sparkle 的 `generate_keys` 和 `sign_update` 放在 `~/Library/Developer/Sparkle/bin`，或设置 `SPARKLE_BIN`。脚本使用钥匙串中的更新密钥，为每个安装包生成同名 `.sig`。应用内下载会在使用安装包前验证 Ed25519 签名。发布前递增版本号和构建号。
+
+```bash
+./scripts/release.sh package   # 只在本地构建、打包并验签
+./scripts/release.sh verify    # 复验本地产物
+./scripts/release.sh publish   # 提交并推送后，重新打包并创建 GitHub Release
+```

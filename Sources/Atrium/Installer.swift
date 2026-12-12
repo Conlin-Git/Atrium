@@ -5,6 +5,13 @@ import Darwin
 /// 流程：从 Release 的 browser_download_url 下载 → 解压 zip / 挂载 dmg → 校验包标识与签名
 /// → 原位替换已安装版本（没装过则放到 /Applications）→ 向系统登记。
 enum Installer {
+    // 首次安装和从临时签名升级时，也要核对工具自己的品牌证书。
+    private static let certificates = [
+        "com.conlin.Twig": "CA88B7D999CF00B4DEACB4625C224050D5114BA5",
+        "com.conlin.MarkPeak": "20D8CBE83A71204EFEEC8D1BD1687EFA23B424BE",
+        "local.snipgo.app": "B291F2C16ED2715FC7FEA91E056D6A1C147F6E2C"
+    ]
+
     /// destination 为空时装到 destinationURL(for:) 决定的位置。
     static func install(_ tool: Tool, asset: Release.Asset, destination: URL? = nil,
                         progress: @escaping @MainActor (Double) -> Void,
@@ -16,11 +23,19 @@ enum Installer {
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
 
-        let archive = work.appendingPathComponent(asset.name)
+        let archive = work.appendingPathComponent("download").appendingPathExtension(asset.browserDownloadUrl.pathExtension)
         try await Downloader.download(asset.browserDownloadUrl, to: archive, progress: progress)
 
         await stage("正在校验…")
+        if certificates[tool.bundleIdentifier] != nil {
+            try await UpdateSignature.verify(archive, from: asset.browserDownloadUrl)
+        }
         let staged = try await Task.detached { try extractApp(from: archive, in: work, tool: tool) }.value
+
+        // 允许从旧的临时签名迁移一次。已经使用新签名流程的工具须保持代码身份。
+        if Tool.bundleInfo(at: destination)?["SUPublicEDKey"] as? String != nil {
+            try UpdateSignature.verifyIdentity(of: staged, replacing: destination)
+        }
 
         // 只有替换的正是正在运行的那一份时，才需要先退出它
         let running = await MainActor.run {
@@ -85,7 +100,11 @@ enum Installer {
         guard let app = findApp(in: unpacked, bundleIdentifier: tool.bundleIdentifier) else {
             throw AtriumError("下载的安装包里没有 \(tool.name)（包标识 \(tool.bundleIdentifier)）。")
         }
-        try run("/usr/bin/codesign", ["--verify", "--deep", app.path])
+        var arguments = ["--verify", "--deep", "--strict"]
+        if let fingerprint = certificates[tool.bundleIdentifier] {
+            arguments += ["-R=certificate leaf = H\"\(fingerprint)\""]
+        }
+        try run("/usr/bin/codesign", arguments + [app.path])
         // 统一命名，避免安装包里的应用名与清单不一致时装出两份
         let named = unpacked.appendingPathComponent("\(tool.appName).app")
         if app != named { try FileManager.default.moveItem(at: app, to: named) }

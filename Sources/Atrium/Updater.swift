@@ -90,7 +90,7 @@ final class Updater {
         let progress = ProgressPanel(title: "正在下载 Atrium \(version)…")
         progress.show()
         do {
-            let newApp = try await download(archive, progress: progress)
+            let newApp = try await download(archive, expectedVersion: version, progress: progress)
             progress.close()
             try relaunch(replacingWith: newApp)
         } catch {
@@ -105,11 +105,12 @@ final class Updater {
     }
 
     /// 下载并解压，校验包标识、版本与签名完整性，返回解压出的 Atrium.app。
-    private func download(_ url: URL, progress panel: ProgressPanel) async throws -> URL {
+    private func download(_ url: URL, expectedVersion: String, progress panel: ProgressPanel) async throws -> URL {
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("AtriumUpdate-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         let zip = work.appendingPathComponent("Atrium.zip")
         try await Downloader.download(url, to: zip) { panel.update($0) }
+        try await UpdateSignature.verify(zip, from: url)
         let unpacked = work.appendingPathComponent("unpacked", isDirectory: true)
         try Installer.run("/usr/bin/ditto", ["-x", "-k", zip.path, unpacked.path])
         guard let app = try FileManager.default.contentsOfDirectory(at: unpacked, includingPropertiesForKeys: nil)
@@ -117,10 +118,12 @@ final class Updater {
               let bundle = Bundle(url: app) else { throw AtriumError("下载的安装包里没有 Atrium.app。") }
         guard bundle.bundleIdentifier == Bundle.main.bundleIdentifier else { throw AtriumError("下载的应用不是 Atrium。") }
         let downloaded = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        guard downloaded == expectedVersion else { throw AtriumError("安装包版本与发布版本不一致。") }
         guard let new = AppVersion(downloaded), let old = AppVersion(currentVersion), new > old else {
             throw AtriumError("下载的版本（\(downloaded)）不比当前版本 \(currentVersion) 新。")
         }
-        try Installer.run("/usr/bin/codesign", ["--verify", "--deep", app.path])
+        try Installer.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
+        try UpdateSignature.verifyIdentity(of: app)
         return app
     }
 
